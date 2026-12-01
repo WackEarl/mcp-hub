@@ -56,8 +56,8 @@
     "e2e:record": "tsx e2e/tools/record.ts",
     "e2e:curate": "tsx e2e/tools/curate.ts",
     "prepublishOnly": "npm test && npm run build",
-    "assets": "svg-asset-set",
-    "assets:check": "svg-asset-set --check",
+    "assets": "npm ci --prefix tools/assets --no-audit --no-fund && tools/assets/node_modules/.bin/svg-asset-set",
+    "assets:check": "npm ci --prefix tools/assets --no-audit --no-fund && tools/assets/node_modules/.bin/svg-asset-set --check",
     "assets:unlock": "node scripts/unlock-screenshots.mjs",
     "lint": "oxlint --deny-warnings"
   },
@@ -84,7 +84,6 @@
     "fast-check": "^4.9.0",
     "oxlint": "^1.80.0",
     "supertest": "^7.0.0",
-    "svg-asset-set": "https://github.com/ni-c/svg-asset-set/releases/download/v0.1.0/svg-asset-set-0.1.0.tgz",
     "tsx": "^4.19.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0"
