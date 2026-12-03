@@ -1,6 +1,7 @@
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
 import { AuthorizationServerMismatchError, Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError } from '@modelcontextprotocol/client';
 import type { Transport, ServerCapabilities, Implementation, Tool, McpSubscription, SubscriptionFilter } from '@modelcontextprotocol/client';
+import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { ServerEvent } from '@modelcontextprotocol/server';
 import { ListToolsResultSchema } from '@modelcontextprotocol/core';
 import { VERSION } from './version.js';
@@ -67,29 +68,6 @@ function eraHasPing(client: Client): boolean {
   // Undefined means the SDK has not recorded one, which is every revision that
   // predates the negotiation API. Those all have ping.
   return era === undefined || era < '2026-07-28';
-}
-
-/**
- * Whether a rejected ping still proves the peer answered.
- *
- * A numeric JSON-RPC error code, or a "Method not found" message, is a
- * protocol reply: the transport carried a request and the server produced a
- * response. That is the opposite of a dead connection. The SDK's transport
- * and timeout failures use a string `code` (`ECONNRESET`, `REQUEST_TIMEOUT`)
- * or none, and those still mean the child is gone.
- *
- * Under 2025-era revisions the receiver MUST answer `ping` with an empty
- * result, so a -32601 is not spec-conformant. It is still evidence the
- * process is up. Treating it as death restarts a healthy server forever,
- * with the backoff climbing — the same class of incident `eraHasPing`
- * already prevents for the 2026-07-28 revision, which removed `ping`.
- */
-function isAlivePingReply(error: unknown): boolean {
-  if (error === null || typeof error !== 'object') return false;
-  const code = 'code' in error ? (error as { code: unknown }).code : undefined;
-  if (typeof code === 'number' && Number.isInteger(code)) return true;
-  const message = error instanceof Error ? error.message : '';
-  return /method not found/i.test(message);
 }
 
 /**
@@ -772,11 +750,22 @@ export class ManagedServer {
     try {
       await client.ping({ timeout: PING_TIMEOUT_MS });
     } catch (error) {
-      // A JSON-RPC error is a reply, not a missing peer. Remember it so the
-      // next interval does not keep asking a method the child does not have.
-      if (isAlivePingReply(error)) {
-        this.pingUnsupported = true;
-        console.error(`[${this.name}] ping not supported, leaving server up: ${logSafe((error as Error).message, 500)}`);
+      // A JSON-RPC error reply is a protocol answer, not a missing peer.
+      // Only -32601 means the child has no `ping`: stop probing it. Any other
+      // code (e.g. a transient -32603) leaves it alive for this round and the
+      // next interval pings again. Timeouts and transport failures are not
+      // ProtocolErrors and still fall through to the restart below.
+      if (ProtocolError.isInstance(error)) {
+        if (error.code === ProtocolErrorCode.MethodNotFound) {
+          this.pingUnsupported = true;
+          if (this.pingTimer) {
+            clearInterval(this.pingTimer);
+            this.pingTimer = undefined;
+          }
+          console.error(`[${this.name}] ping not supported, leaving server up: ${logSafe(error.message, 500)}`);
+        } else {
+          console.error(`[${this.name}] ping returned a JSON-RPC error, server is alive: ${logSafe(error.message, 500)}`);
+        }
         return;
       }
       console.error(`[${this.name}] ping failed, restarting: ${logSafe((error as Error).message, 500)}`);
